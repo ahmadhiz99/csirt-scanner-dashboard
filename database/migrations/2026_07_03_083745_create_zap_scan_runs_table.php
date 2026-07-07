@@ -13,7 +13,7 @@ return new class extends Migration
             $table->foreignId('target_id')->constrained('scan_targets')->cascadeOnDelete();
             $table->timestamp('started_at');
             $table->timestamp('finished_at')->nullable();
-            $table->string('status', 20)->default('pending'); // VARCHAR bukan ENUM
+            $table->string('status', 20)->default('pending');
             $table->string('scan_type', 20)->default('baseline');
             $table->integer('total_alerts')->default(0);
             $table->integer('high_count')->default(0);
@@ -21,7 +21,10 @@ return new class extends Migration
             $table->integer('low_count')->default(0);
             $table->integer('info_count')->default(0);
             $table->integer('progress_percent')->default(0);
-            $table->string('current_task')->nullable();
+            
+            // ✅ PERBAIKAN: current_task jadi TEXT biar muat error panjang
+            $table->text('current_task')->nullable();
+            
             $table->string('zap_session_id', 100)->nullable();
             $table->text('error_message')->nullable();
             $table->string('raw_report_path')->nullable();

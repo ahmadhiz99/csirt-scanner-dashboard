@@ -3,29 +3,42 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ZapAlert extends Model
 {
     protected $fillable = [
-        'scan_run_id', 'target_id', 'alert_name', 'risk_level',
-        'confidence', 'affected_url', 'description', 'solution',
-        'cwe_id', 'first_seen_run_id', 'is_new', 'status',
-        'created_at', 'updated_at' // tambahkan ini jika perlu
+        'scan_run_id',
+        'target_id',
+        'alert_name',
+        'risk_level',
+        'confidence',        // ← SEKARANG STRING
+        'affected_url',
+        'description',
+        'solution',
+        'evidence',          // ← TAMBAHKAN
+        'parameter',         // ← TAMBAHKAN
+        'cwe_id',
+        'wasc_id',           // ← TAMBAHKAN
+        'reference',         // ← TAMBAHKAN
+        'first_seen_run_id',
+        'is_new',
+        'status',
     ];
 
+    // Casting
     protected $casts = [
         'is_new' => 'boolean',
-        'created_at' => 'datetime', // pastikan ini
+        'created_at' => 'datetime',
         'updated_at' => 'datetime',
     ];
 
-    public function target(): BelongsTo
+    // Relasi
+    public function target()
     {
-        return $this->belongsTo(ScanTarget::class, 'target_id');
+        return $this->belongsTo(ScanTarget::class);
     }
 
-    public function scanRun(): BelongsTo
+    public function scanRun()
     {
         return $this->belongsTo(ZapScanRun::class, 'scan_run_id');
     }

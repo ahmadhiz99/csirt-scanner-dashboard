@@ -114,88 +114,155 @@ class BulkScan extends Component
         $target = $scanRun->target;
         
         try {
+            // ✅ PANGGIL ZAP SERVICE
+            $zapService = app(\App\Services\ZapService::class);
+
+            // ===== STEP 1: CEK KONEKSI =====
             $scanRun->update([
-                'status' => 'running',
                 'progress_percent' => 5,
-                'current_task' => 'Menganalisis website...',
+                'current_task' => 'Mengecek koneksi ke ZAP...',
             ]);
             
             $this->dispatch('scanProgress', [
                 'targetId' => $target->id,
                 'progress' => 5,
-                'task' => 'Menganalisis website...'
+                'task' => 'Mengecek koneksi ke ZAP...'
             ]);
 
-            sleep(1);
-            $scanRun->update(['progress_percent' => 15, 'current_task' => 'Memindai halaman utama...']);
+            $connection = $zapService->checkConnection();
+            if (!$connection['success']) {
+                throw new \Exception('Koneksi ZAP gagal: ' . $connection['error']);
+            }
+
+            // ===== STEP 2: SPIDER SCAN =====
+            $scanRun->update([
+                'progress_percent' => 20,
+                'current_task' => 'Spider scan...',
+            ]);
+            
             $this->dispatch('scanProgress', [
                 'targetId' => $target->id,
-                'progress' => 15,
-                'task' => 'Memindai halaman utama...'
+                'progress' => 20,
+                'task' => 'Spider scan...'
             ]);
 
-            sleep(1);
-            $scanRun->update(['progress_percent' => 30, 'current_task' => 'Mendeteksi parameter dan form...']);
-            $this->dispatch('scanProgress', [
-                'targetId' => $target->id,
-                'progress' => 30,
-                'task' => 'Mendeteksi parameter dan form...'
-            ]);
+            $spiderResult = $zapService->spider($target->url);
+            if (!$spiderResult['success']) {
+                $err = $spiderResult['error'] ?? '';
+                if (str_contains($err, 'not found') || str_contains($err, 'DNS')) {
+                    throw new \Exception("Domain {$target->url} tidak ditemukan.");
+                } elseif (str_contains($err, 'timeout')) {
+                    throw new \Exception("Koneksi timeout ke {$target->url}.");
+                } else {
+                    throw new \Exception("Spider gagal: " . substr($err, 0, 100));
+                }
+            }
 
-            sleep(1);
-            $scanRun->update(['progress_percent' => 50, 'current_task' => 'Menjalankan payload uji...']);
+            // ===== STEP 3: ACTIVE SCAN =====
+            $scanRun->update([
+                'progress_percent' => 50,
+                'current_task' => 'Active scan...',
+            ]);
+            
             $this->dispatch('scanProgress', [
                 'targetId' => $target->id,
                 'progress' => 50,
-                'task' => 'Menjalankan payload uji...'
+                'task' => 'Active scan...'
             ]);
 
-            $alerts = $this->generateAlerts($target);
+            $activeResult = $zapService->activeScan($target->url);
+            if (!$activeResult['success']) {
+                $err = $activeResult['error'] ?? '';
+                throw new \Exception("Active scan gagal: " . substr($err, 0, 100));
+            }
+
+            // ===== STEP 4: AMBIL ALERTS =====
+            $scanRun->update([
+                'progress_percent' => 80,
+                'current_task' => 'Mengambil hasil scan...',
+            ]);
+            
+            $this->dispatch('scanProgress', [
+                'targetId' => $target->id,
+                'progress' => 80,
+                'task' => 'Mengambil hasil scan...'
+            ]);
+
+            $alertsResult = $zapService->getAlerts($target->url);
+            
+            if (!$alertsResult['success']) {
+                throw new \Exception('Gagal ambil hasil: ' . $alertsResult['error']);
+            }
+
+            // ===== STEP 5: SIMPAN ALERTS =====
+            $alerts = $alertsResult['alerts'];
             $highCount = 0;
             $mediumCount = 0;
             $lowCount = 0;
+            $infoCount = 0;
 
-            $scanRun->update(['progress_percent' => 75, 'current_task' => 'Menganalisis respons server...']);
-            $this->dispatch('scanProgress', [
-                'targetId' => $target->id,
-                'progress' => 75,
-                'task' => 'Menganalisis respons server...'
-            ]);
+            $confidenceMap = [
+                'Low' => 'Low',
+                'Medium' => 'Medium',
+                'High' => 'High',
+                'Confirmed' => 'Confirmed',
+            ];
 
-            foreach ($alerts as $alertData) {
-                ZapAlert::create([
-                    'target_id' => $target->id,
-                    'scan_run_id' => $scanRun->id,
-                    'alert_name' => $alertData['name'],
-                    'risk_level' => $alertData['risk'],
-                    'confidence' => rand(1, 3),
-                    'affected_url' => $target->url . $alertData['path'],
-                    'description' => $alertData['desc'],
-                    'solution' => $alertData['solution'],
-                    'cwe_id' => $alertData['cwe'],
-                    'is_new' => true,
-                    'status' => 'open',
-                ]);
-
-                match($alertData['risk']) {
+            foreach ($alerts as $alert) {
+                $risk = $alert['risk'] ?? 'Informational';
+                
+                match ($risk) {
                     'High' => $highCount++,
                     'Medium' => $mediumCount++,
                     'Low' => $lowCount++,
-                    default => null,
+                    default => $infoCount++,
                 };
+
+                $confidenceStr = $alert['confidence'] ?? 'Medium';
+                $confidenceStr = $confidenceMap[$confidenceStr] ?? 'Medium';
+
+                ZapAlert::create([
+                    'target_id' => $target->id,
+                    'scan_run_id' => $scanRun->id,
+                    'alert_name' => $alert['name'] ?? 'Unknown',
+                    'risk_level' => $risk,
+                    'confidence' => $confidenceStr,
+                    'affected_url' => $alert['url'] ?? $target->url,
+                    'description' => substr($alert['description'] ?? '', 0, 500),
+                    'solution' => substr($alert['solution'] ?? '', 0, 500),
+                    'parameter' => $alert['param'] ?? '',
+                    'evidence' => substr($alert['evidence'] ?? '', 0, 500),
+                    'cwe_id' => $alert['cweid'] ?? '',
+                    'wasc_id' => $alert['wascid'] ?? '',
+                    'reference' => substr($alert['reference'] ?? '', 0, 500),
+                    'is_new' => true,
+                    'status' => 'open',
+                ]);
             }
 
-            sleep(1);
+            // Update progress ke 90%
+            $scanRun->update([
+                'progress_percent' => 90,
+                'current_task' => 'Menyelesaikan...',
+            ]);
+            
+            $this->dispatch('scanProgress', [
+                'targetId' => $target->id,
+                'progress' => 90,
+                'task' => 'Menyelesaikan...'
+            ]);
 
+            // ===== STEP 6: SELESAI =====
             $scanRun->update([
                 'status' => 'completed',
                 'finished_at' => now(),
                 'progress_percent' => 100,
-                'current_task' => 'Selesai',
+                'current_task' => '✅ Selesai',
                 'total_alerts' => count($alerts),
                 'high_count' => $highCount,
                 'medium_count' => $mediumCount,
                 'low_count' => $lowCount,
+                'info_count' => $infoCount,
             ]);
 
             $this->scanStatuses[$target->id] = 'completed';
@@ -203,20 +270,23 @@ class BulkScan extends Component
             $this->dispatch('scanProgress', [
                 'targetId' => $target->id,
                 'progress' => 100,
-                'task' => 'Selesai',
+                'task' => '✅ Selesai (' . count($alerts) . ' alerts)',
                 'completed' => true
             ]);
 
         } catch (\Exception $e) {
+            $errorMessage = substr($e->getMessage(), 0, 200);
+
             $scanRun->update([
                 'status' => 'failed',
                 'finished_at' => now(),
-                'error_message' => $e->getMessage(),
+                'error_message' => $errorMessage,
+                'current_task' => '❌ ' . substr($e->getMessage(), 0, 100),
             ]);
 
             $this->scanStatuses[$target->id] = 'failed';
             
-            $this->dispatch('notify', message: "❌ Gagal scan {$target->name}: {$e->getMessage()}");
+            $this->dispatch('notify', message: "❌ Gagal scan {$target->name}: " . substr($e->getMessage(), 0, 100));
         }
     }
 

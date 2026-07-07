@@ -39,21 +39,26 @@ class RunAutoScan extends Command
         $this->info("🚀 Memulai Auto Scan untuk {$targets->count()} website...");
         $this->newLine();
 
+        // ✅ Panggil ZAP Service
+        $zapService = app(\App\Services\ZapService::class);
+        $confidenceMap = ['Low'=>'Low', 'Medium'=>'Medium', 'High'=>'High', 'Confirmed'=>'Confirmed'];
+
         foreach ($targets as $target) {
-            $this->line("  → Memindai: {$target->name}");
+            $this->line("  → Memindai: {$target->name} ({$target->url})");
 
             // Buat scan run
             $scanRun = ZapScanRun::create([
                 'target_id' => $target->id,
                 'started_at' => now(),
                 'status' => 'running',
-                'scan_type' => 'baseline',
+                'scan_type' => 'active',
                 'total_alerts' => 0,
                 'high_count' => 0,
                 'medium_count' => 0,
                 'low_count' => 0,
+                'info_count' => 0,
                 'progress_percent' => 0,
-                'current_task' => 'Memulai scan...',
+                'current_task' => 'Memulai auto scan...',
             ]);
 
             // Buat log auto scan
@@ -67,69 +72,102 @@ class RunAutoScan extends Command
                 'low_count' => 0,
             ]);
 
-            // Jalankan scan langsung (synchronous)
             try {
-                $this->line("    └─ Progress: 5% - Menganalisis website...");
-                $scanRun->update(['progress_percent' => 5, 'current_task' => 'Menganalisis website...']);
-                sleep(1);
+                // ===== STEP 1: CEK KONEKSI =====
+                $this->line("    └─ Progress: 5% - Cek koneksi ZAP...");
+                $scanRun->update(['progress_percent' => 5, 'current_task' => 'Cek koneksi ZAP...']);
 
-                $this->line("    └─ Progress: 15% - Memindai halaman utama...");
-                $scanRun->update(['progress_percent' => 15, 'current_task' => 'Memindai halaman utama...']);
-                sleep(1);
+                $connection = $zapService->checkConnection();
+                if (!$connection['success']) {
+                    throw new \Exception('Koneksi ZAP gagal: ' . ($connection['error'] ?? ''));
+                }
 
-                $this->line("    └─ Progress: 30% - Mendeteksi parameter...");
-                $scanRun->update(['progress_percent' => 30, 'current_task' => 'Mendeteksi parameter dan form...']);
-                sleep(1);
+                // ===== STEP 2: SPIDER SCAN =====
+                $this->line("    └─ Progress: 20% - Spider scan...");
+                $scanRun->update(['progress_percent' => 20, 'current_task' => 'Spider scan...']);
 
-                $this->line("    └─ Progress: 50% - Menjalankan payload uji...");
-                $scanRun->update(['progress_percent' => 50, 'current_task' => 'Menjalankan payload uji...']);
-                sleep(1);
+                $spiderResult = $zapService->spider($target->url);
+                if (!$spiderResult['success']) {
+                    $err = $spiderResult['error'] ?? '';
+                    if (str_contains($err, 'not found') || str_contains($err, 'DNS')) {
+                        throw new \Exception("Domain {$target->url} tidak ditemukan.");
+                    } elseif (str_contains($err, 'timeout')) {
+                        throw new \Exception("Koneksi timeout ke {$target->url}.");
+                    } else {
+                        throw new \Exception("Spider gagal: " . substr($err, 0, 100));
+                    }
+                }
 
-                // Generate dummy alerts
-                $alerts = $this->generateAlerts($target);
+                // ===== STEP 3: ACTIVE SCAN =====
+                $this->line("    └─ Progress: 50% - Active scan...");
+                $scanRun->update(['progress_percent' => 50, 'current_task' => 'Active scan...']);
+
+                $activeResult = $zapService->activeScan($target->url);
+                if (!$activeResult['success']) {
+                    $err = $activeResult['error'] ?? '';
+                    throw new \Exception("Active scan gagal: " . substr($err, 0, 100));
+                }
+
+                // ===== STEP 4: AMBIL ALERTS =====
+                $this->line("    └─ Progress: 80% - Mengambil hasil scan...");
+                $scanRun->update(['progress_percent' => 80, 'current_task' => 'Mengambil hasil...']);
+
+                $alertsResult = $zapService->getAlerts($target->url);
+                if (!$alertsResult['success']) {
+                    throw new \Exception('Gagal ambil hasil: ' . $alertsResult['error']);
+                }
+
+                // ===== STEP 5: SIMPAN ALERTS =====
+                $alerts = $alertsResult['alerts'];
                 $highCount = 0;
                 $mediumCount = 0;
                 $lowCount = 0;
+                $infoCount = 0;
 
-                $this->line("    └─ Progress: 75% - Menganalisis respons server...");
-                $scanRun->update(['progress_percent' => 75, 'current_task' => 'Menganalisis respons server...']);
-
-                foreach ($alerts as $alertData) {
-                    ZapAlert::create([
-                        'target_id' => $target->id,
-                        'scan_run_id' => $scanRun->id,
-                        'alert_name' => $alertData['name'],
-                        'risk_level' => $alertData['risk'],
-                        'confidence' => rand(1, 3),
-                        'affected_url' => $target->url . $alertData['path'],
-                        'description' => $alertData['desc'],
-                        'solution' => $alertData['solution'],
-                        'cwe_id' => $alertData['cwe'],
-                        'is_new' => true,
-                        'status' => 'open',
-                    ]);
-
-                    match($alertData['risk']) {
+                foreach ($alerts as $alert) {
+                    $risk = $alert['risk'] ?? 'Informational';
+                    
+                    match ($risk) {
                         'High' => $highCount++,
                         'Medium' => $mediumCount++,
                         'Low' => $lowCount++,
-                        default => null,
+                        default => $infoCount++,
                     };
+
+                    $confidenceStr = $confidenceMap[$alert['confidence'] ?? 'Medium'] ?? 'Medium';
+
+                    ZapAlert::create([
+                        'target_id' => $target->id,
+                        'scan_run_id' => $scanRun->id,
+                        'alert_name' => $alert['name'] ?? 'Unknown',
+                        'risk_level' => $risk,
+                        'confidence' => $confidenceStr,
+                        'affected_url' => $alert['url'] ?? $target->url,
+                        'description' => substr($alert['description'] ?? '', 0, 500),
+                        'solution' => substr($alert['solution'] ?? '', 0, 500),
+                        'parameter' => $alert['param'] ?? '',
+                        'evidence' => substr($alert['evidence'] ?? '', 0, 500),
+                        'cwe_id' => $alert['cweid'] ?? '',
+                        'wasc_id' => $alert['wascid'] ?? '',
+                        'reference' => substr($alert['reference'] ?? '', 0, 500),
+                        'is_new' => true,
+                        'status' => 'open',
+                    ]);
                 }
 
-                sleep(1);
-
+                // ===== STEP 6: SELESAI =====
                 $this->line("    └─ ✅ Selesai! Ditemukan " . count($alerts) . " alert");
                 
                 $scanRun->update([
                     'status' => 'completed',
                     'finished_at' => now(),
                     'progress_percent' => 100,
-                    'current_task' => 'Selesai',
+                    'current_task' => '✅ Auto scan selesai',
                     'total_alerts' => count($alerts),
                     'high_count' => $highCount,
                     'medium_count' => $mediumCount,
                     'low_count' => $lowCount,
+                    'info_count' => $infoCount,
                 ]);
 
                 $log->update([
@@ -141,17 +179,19 @@ class RunAutoScan extends Command
                 ]);
 
             } catch (\Exception $e) {
-                $this->error("    └─ ❌ Gagal: " . $e->getMessage());
+                $errorMsg = substr($e->getMessage(), 0, 200);
+                $this->error("    └─ ❌ Gagal: " . $errorMsg);
                 
                 $scanRun->update([
                     'status' => 'failed',
                     'finished_at' => now(),
-                    'error_message' => $e->getMessage(),
+                    'error_message' => $errorMsg,
+                    'current_task' => '❌ ' . substr($e->getMessage(), 0, 100),
                 ]);
 
                 $log->update([
                     'status' => 'failed',
-                    'error_message' => $e->getMessage(),
+                    'error_message' => $errorMsg,
                 ]);
             }
 
@@ -159,29 +199,5 @@ class RunAutoScan extends Command
         }
 
         $this->info("✅ Auto Scan selesai untuk semua website!");
-    }
-
-    protected function generateAlerts($target): array
-    {
-        $alerts = [];
-        if (rand(1, 100) <= 60) {
-            $alerts[] = ['name' => 'XSS Reflected', 'risk' => 'High', 'cwe' => 79, 'path' => '/search?q=<script>', 'desc' => 'Reflected XSS potensial.', 'solution' => 'Validasi input.'];
-        }
-        if (rand(1, 100) <= 40) {
-            $alerts[] = ['name' => 'SQL Injection', 'risk' => 'High', 'cwe' => 89, 'path' => '/api?id=1', 'desc' => 'SQL Injection potensial.', 'solution' => 'Gunakan prepared statement.'];
-        }
-        if (rand(1, 100) <= 70) {
-            $alerts[] = ['name' => 'CSRF Token Missing', 'risk' => 'Medium', 'cwe' => 352, 'path' => '/login', 'desc' => 'Form tanpa CSRF token.', 'solution' => 'Tambahkan CSRF token.'];
-        }
-        if (rand(1, 100) <= 80) {
-            $alerts[] = ['name' => 'Missing Security Headers', 'risk' => 'Medium', 'cwe' => 693, 'path' => '/', 'desc' => 'Header keamanan tidak lengkap.', 'solution' => 'Tambahkan security headers.'];
-        }
-        if (rand(1, 100) <= 50) {
-            $alerts[] = ['name' => 'Directory Listing', 'risk' => 'Low', 'cwe' => 548, 'path' => '/assets/', 'desc' => 'Directory listing aktif.', 'solution' => 'Nonaktifkan directory listing.'];
-        }
-        if (rand(1, 100) <= 50) {
-            $alerts[] = ['name' => 'Information Disclosure', 'risk' => 'Low', 'cwe' => 200, 'path' => '/', 'desc' => 'Versi PHP terpapar.', 'solution' => 'Sembunyikan versi server.'];
-        }
-        return $alerts;
     }
 }

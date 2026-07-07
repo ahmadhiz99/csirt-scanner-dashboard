@@ -177,81 +177,164 @@ class Index extends Component
         $target = $scanRun->target;
         
         try {
-            // Progress 10%
+            // ✅ PANGGIL ZAP SERVICE
+            $zapService = app(\App\Services\ZapService::class);
+
+            // ===== STEP 1: CEK KONEKSI =====
             $scanRun->update([
-                'progress_percent' => 10,
-                'current_task' => 'Menganalisis struktur website...',
+                'progress_percent' => 5,
+                'current_task' => 'Mengecek koneksi ke ZAP...',
             ]);
 
-            sleep(2); // Delay simulasi
+            $connection = $zapService->checkConnection();
+            if (!$connection['success']) {
+                $errorMsg = 'Koneksi ke ZAP gagal. Pastikan ZAP sudah berjalan. Detail: ' . $connection['error'];
+                throw new \Exception($errorMsg);
+            }
 
-            // Progress 30%
+            // ===== STEP 2: SPIDER SCAN =====
             $scanRun->update([
-                'progress_percent' => 30,
-                'current_task' => 'Memindai halaman utama...',
+                'progress_percent' => 20,
+                'current_task' => 'Menjalankan spider scan (menelusuri website)...',
             ]);
 
-            sleep(1);
+            // Validasi URL dulu sebelum scan
+            if (!filter_var($target->url, FILTER_VALIDATE_URL)) {
+                throw new \Exception("URL target tidak valid: {$target->url}. Pastikan URL diawali http:// atau https://");
+            }
 
-            // Generate dummy alerts
-            $alerts = $this->generateDummyAlerts($target);
+            $spiderResult = $zapService->spider($target->url);
+            
+            if (!$spiderResult['success']) {
+                $errorDetail = $spiderResult['error'] ?? 'Tidak ada detail error';
+                
+                // Deteksi error umum
+                if (str_contains($errorDetail, 'not found') || str_contains($errorDetail, '404')) {
+                    throw new \Exception("Spider scan gagal: URL {$target->url} tidak dapat dijangkau. Pastikan domain/URL benar dan website aktif.");
+                } elseif (str_contains($errorDetail, 'timeout') || str_contains($errorDetail, 'time out')) {
+                    throw new \Exception("Spider scan gagal: Koneksi timeout ke {$target->url}. Website mungkin lambat atau tidak merespon.");
+                } elseif (str_contains($errorDetail, 'connection refused')) {
+                    throw new \Exception("Spider scan gagal: Koneksi ditolak oleh {$target->url}. Mungkin firewall memblokir atau port tidak terbuka.");
+                } elseif (str_contains($errorDetail, 'DNS')) {
+                    throw new \Exception("Spider scan gagal: Domain {$target->url} tidak ditemukan. Periksa apakah domain sudah benar dan terdaftar di DNS.");
+                } else {
+                    throw new \Exception("Spider scan gagal: {$errorDetail}");
+                }
+            }
 
-            // Progress 50%
+            // ===== STEP 3: ACTIVE SCAN =====
             $scanRun->update([
                 'progress_percent' => 50,
-                'current_task' => 'Mendeteksi kerentanan...',
+                'current_task' => 'Menjalankan active scan (mencari kerentanan)...',
             ]);
 
-            sleep(1);
+            $activeResult = $zapService->activeScan($target->url);
+            
+            if (!$activeResult['success']) {
+                $errorDetail = $activeResult['error'] ?? 'Tidak ada detail error';
+                
+                // Deteksi error umum active scan
+                if (str_contains($errorDetail, 'URL Not Found') || str_contains($errorDetail, 'not found in the scan tree')) {
+                    throw new \Exception("Active scan gagal: URL {$target->url} tidak ditemukan di scan tree. Spider scan mungkin tidak berhasil menelusuri website ini. Periksa apakah website dapat diakses.");
+                } elseif (str_contains($errorDetail, 'already exists') || str_contains($errorDetail, 'already being scanned')) {
+                    throw new \Exception("Active scan gagal: Target {$target->url} sedang di-scan oleh proses lain. Tunggu hingga selesai.");
+                } elseif (str_contains($errorDetail, 'Internal Error')) {
+                    throw new \Exception("Active scan gagal: ZAP mengalami error internal saat memindai {$target->url}. Coba restart ZAP.");
+                } else {
+                    throw new \Exception("Active scan gagal: {$errorDetail}");
+                }
+            }
 
-            // Simpan alerts
+            // ===== STEP 4: AMBIL ALERTS =====
+            $scanRun->update([
+                'progress_percent' => 80,
+                'current_task' => 'Mengambil hasil scan dari ZAP...',
+            ]);
+
+            $alertsResult = $zapService->getAlerts($target->url);
+            
+            if (!$alertsResult['success']) {
+                $errorDetail = $alertsResult['error'] ?? 'Tidak ada detail error';
+                throw new \Exception("Gagal mengambil hasil scan: {$errorDetail}");
+            }
+
+            // ===== STEP 5: SIMPAN ALERTS =====
+            $alerts = $alertsResult['alerts'];
             $highCount = 0;
             $mediumCount = 0;
             $lowCount = 0;
-            $totalAlerts = count($alerts);
+            $infoCount = 0;
 
-            foreach ($alerts as $alertData) {
-                ZapAlert::create([
-                    'target_id' => $target->id,
-                    'scan_run_id' => $scanRun->id,
-                    'alert_name' => $alertData['name'],
-                    'risk_level' => $alertData['risk'],
-                    'confidence' => rand(1, 3),
-                    'affected_url' => $target->url . $alertData['path'],
-                    'description' => $alertData['desc'],
-                    'solution' => $alertData['solution'],
-                    'cwe_id' => $alertData['cwe'],
-                    'is_new' => true,
-                    'status' => 'open',
+            if (empty($alerts)) {
+                // Website aman atau spider tidak menemukan halaman
+                $scanRun->update([
+                    'progress_percent' => 90,
+                    'current_task' => 'Tidak ada kerentanan ditemukan atau website tidak dapat diakses...',
                 ]);
+            }
 
-                match($alertData['risk']) {
+            foreach ($alerts as $alert) {
+                $risk = $alert['risk'] ?? 'Informational';
+                
+                match ($risk) {
                     'High' => $highCount++,
                     'Medium' => $mediumCount++,
                     'Low' => $lowCount++,
-                    default => null,
+                    default => $infoCount++,
                 };
+
+                ZapAlert::create([
+                    'target_id' => $target->id,
+                    'scan_run_id' => $scanRun->id,
+                    'alert_name' => $alert['name'] ?? 'Unknown',
+                    'risk_level' => $risk,
+                    'confidence' => $alert['confidence'] ?? 2,
+                    'affected_url' => $alert['url'] ?? $target->url,
+                    'description' => $alert['description'] ?? '',
+                    'solution' => $alert['solution'] ?? '',
+                    'parameter' => $alert['param'] ?? '',
+                    'evidence' => $alert['evidence'] ?? '',
+                    'cwe_id' => $alert['cweid'] ?? '',
+                    'wasc_id' => $alert['wascid'] ?? '',
+                    'reference' => $alert['reference'] ?? '',
+                    'is_new' => true,
+                    'status' => 'open',
+                ]);
             }
 
-            sleep(1);
-
-            // Progress 100% - Selesai
+            // ===== STEP 6: SELESAI =====
             $scanRun->update([
                 'status' => 'completed',
                 'finished_at' => now(),
                 'progress_percent' => 100,
-                'current_task' => 'Scan selesai',
-                'total_alerts' => $totalAlerts,
+                'current_task' => '✅ Scan selesai',
+                'total_alerts' => count($alerts),
                 'high_count' => $highCount,
                 'medium_count' => $mediumCount,
                 'low_count' => $lowCount,
+                'info_count' => $infoCount,
             ]);
 
         } catch (\Exception $e) {
+            $errorMessage = $e->getMessage();
+            
+            // Log error detail untuk debugging
+            \Illuminate\Support\Facades\Log::error('ZAP Scan Error', [
+                'target_id' => $target->id,
+                'target_name' => $target->name,
+                'target_url' => $target->url,
+                'error' => $errorMessage,
+                'scan_run_id' => $scanRun->id,
+                'trace' => $e->getTraceAsString(),
+            ]);
+
+            // Simpan error ke scan run
             $scanRun->update([
                 'status' => 'failed',
                 'finished_at' => now(),
-                'error_message' => $e->getMessage(),
+                'error_message' => $errorMessage,
+                'current_task' => '❌ ' . $errorMessage,
+                'progress_percent' => $scanRun->progress_percent ?? 0,
             ]);
         }
     }

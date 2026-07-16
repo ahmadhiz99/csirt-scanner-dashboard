@@ -1,0 +1,16 @@
+ php artisan optimize:clear 
+ composer dump-autoload 
+ php artisan schedule:work
+ 
+ZAP Win:
+java -Xmx2048m -jar zap-2.17.0.jar -daemon -port 8090 -config api.key=
+taskkill /F /IM geckodriver.exe /T
+taskkill /F /IM firefox.exe /T
+tasklist | findstr /I "geckodriver firefox"
+
+curl "http://127.0.0.1:8090/JSON/ascan/view/status/?scanId=1"
+
+CEK SCAN
+curl "http://127.0.0.1:8090/JSON/ascan/view/scanProgress/?scanId=13"
+PS C:\Users\hp> $result = Invoke-RestMethod "http://127.0.0.1:8090/JSON/ascan/view/scanProgress/?scanId=14"
+PS C:\Users\hp> $result.scanProgress[1].HostProcess | ConvertTo-Json -Depth 5

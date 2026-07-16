@@ -45,6 +45,10 @@ class RunAutoScan extends Command
 
         foreach ($targets as $target) {
             $this->line("  → Memindai: {$target->name} ({$target->url})");
+            $disableResult = $zapService->disableClientSideScanners();
+            if ($disableResult['success']) {
+                $this->info('✅ Plugin DOM XSS (40026) dimatikan — browser tidak akan dicoba dibuka lagi');
+            }
 
             // Buat scan run
             $scanRun = ZapScanRun::create([
@@ -193,6 +197,10 @@ class RunAutoScan extends Command
                     'status' => 'failed',
                     'error_message' => $errorMsg,
                 ]);
+            } finally {
+                // ✅ Selalu jalan, baik scan sukses maupun gagal/exception
+                $zapService->forceKillBrowserProcesses();
+                $this->line("    └─ 🧹 Browser processes dibersihkan");
             }
 
             $this->newLine();

@@ -36,19 +36,33 @@ class RunAutoScan extends Command
             return;
         }
 
+         // ✅ Siapkan Telegram service kalau enabled
+        $telegram = null;
+        if ($config->telegram_enabled && $config->telegram_bot_token && $config->telegram_chat_id) {
+            $telegram = new \App\Services\TelegramService($config->telegram_bot_token, $config->telegram_chat_id);
+        }
+
         $this->info("🚀 Memulai Auto Scan untuk {$targets->count()} website...");
         $this->newLine();
 
         // ✅ Panggil ZAP Service
         $zapService = app(\App\Services\ZapService::class);
+        $disableResult = $zapService->disableClientSideScanners();
+        if ($disableResult['success']) {
+            $this->info('✅ Plugin DOM XSS (40026) dimatikan');
+        }
         $confidenceMap = ['Low'=>'Low', 'Medium'=>'Medium', 'High'=>'High', 'Confirmed'=>'Confirmed'];
+
+         // ✅ Rekap untuk notifikasi ringkasan akhir
+        $summary = [];
+
 
         foreach ($targets as $target) {
             $this->line("  → Memindai: {$target->name} ({$target->url})");
-            $disableResult = $zapService->disableClientSideScanners();
-            if ($disableResult['success']) {
-                $this->info('✅ Plugin DOM XSS (40026) dimatikan — browser tidak akan dicoba dibuka lagi');
-            }
+            // $disableResult = $zapService->disableClientSideScanners();
+            // if ($disableResult['success']) {
+            //     $this->info('✅ Plugin DOM XSS (40026) dimatikan — browser tidak akan dicoba dibuka lagi');
+            // }
 
             // Buat scan run
             $scanRun = ZapScanRun::create([
@@ -182,6 +196,27 @@ class RunAutoScan extends Command
                     'low_count' => $lowCount,
                 ]);
 
+                // For Telegram summary notification
+                $summary[] = [
+                    'name' => $target->name,
+                    'status' => 'completed',
+                    'high' => $highCount,
+                    'medium' => $mediumCount,
+                    'low' => $lowCount,
+                ];
+
+                // ✅ Kirim alert langsung kalau ada High/Medium — jangan tunggu ringkasan akhir
+                if ($telegram && ($highCount > 0 || $mediumCount > 0 || $lowCount > 0)) {
+                    $telegram->sendMessage(
+                        "⚠️ <b>Temuan Baru — {$target->name}</b>\n" .
+                        "🔗 {$target->url}\n\n" .
+                        "🔴 High: {$highCount}\n" .
+                        "🟠 Medium: {$mediumCount}\n" .
+                        "🔵 Low: {$lowCount}\n\n" .
+                        "Cek detail di dashboard CSIRT-BATARA."
+                    );
+                }
+
             } catch (\Exception $e) {
                 $errorMsg = substr($e->getMessage(), 0, 200);
                 $this->error("    └─ ❌ Gagal: " . $errorMsg);
@@ -197,6 +232,9 @@ class RunAutoScan extends Command
                     'status' => 'failed',
                     'error_message' => $errorMsg,
                 ]);
+
+                $summary[] = ['name' => $target->name, 'status' => 'failed', 'error' => $errorMsg];
+
             } finally {
                 // ✅ Selalu jalan, baik scan sukses maupun gagal/exception
                 $zapService->forceKillBrowserProcesses();
@@ -207,5 +245,20 @@ class RunAutoScan extends Command
         }
 
         $this->info("✅ Auto Scan selesai untuk semua website!");
+         // ✅ Kirim ringkasan akhir ke Telegram
+        if ($telegram) {
+            $text = "📋 <b>Ringkasan Auto Scan CSIRT-BATARA</b>\n";
+            $text .= now()->format('d M Y H:i') . "\n\n";
+            foreach ($summary as $s) {
+                if ($s['status'] === 'completed') {
+                    $icon = $s['high'] > 0 ? '🔴' : ($s['medium'] > 0 ? '🟠' : '🟢');
+                    $text .= "{$icon} {$s['name']}: H-{$s['high']}|M-{$s['medium']}|L-{$s['low']}\n";
+                } else {
+                    $text .= "⚫ {$s['name']}: GAGAL\n";
+                }
+            }
+            $telegram->sendMessage($text);
+        }
+
     }
 }

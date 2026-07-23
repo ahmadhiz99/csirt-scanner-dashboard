@@ -1,6 +1,7 @@
  php artisan optimize:clear 
  composer dump-autoload 
  php artisan schedule:work
+ Get-Content storage\logs\laravel.log -Wait -Tail 50
  
 ZAP Win:
 java -Xmx2048m -jar zap-2.17.0.jar -daemon -port 8090 -config api.key=

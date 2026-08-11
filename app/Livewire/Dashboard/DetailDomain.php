@@ -46,7 +46,7 @@ class DetailDomain extends Component
         $this->uptimeData = UptimeCheck::select(
                 DB::raw('DATE(checked_at) as check_date'),
                 DB::raw('COUNT(*) as total_checks'),
-                DB::raw('SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) as error_count')
+                DB::raw('SUM(CASE WHEN is_error THEN 1 ELSE 0 END) as error_count')
             )
             ->where('target_id', $this->target->id)
             ->where('checked_at', '>=', now()->subDays(30))

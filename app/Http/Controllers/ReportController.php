@@ -14,6 +14,7 @@ class ReportController extends Controller
 {
     public function exportPdf(Request $request)
     {
+	ini_set('memory_limit', '512M');
         $data = $this->getReportData($request);
         
         if (isset($data['error'])) {

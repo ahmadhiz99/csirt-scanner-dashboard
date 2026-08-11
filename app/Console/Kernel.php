@@ -10,11 +10,11 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         // ✅ Auto scan: jalan jam 18:00 setiap hari
-        $schedule->command('auto-scan:run')
-                 ->dailyAt('21:48')
-                 ->withoutOverlapping()
-                 ->runInBackground()
-                 ->appendOutputTo(storage_path('logs/auto-scan.log'));
+        //$schedule->command('auto-scan:run')
+        //         ->dailyAt('21:48')
+        //         ->withoutOverlapping()
+        //         ->runInBackground()
+        //         ->appendOutputTo(storage_path('logs/auto-scan.log'));
 
         // ✅ Test scheduler (hapus/komen kalau sudah tidak perlu)
         // $schedule->call(function () {

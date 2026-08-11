@@ -29,7 +29,11 @@ class ZapService
     public function checkConnection()
     {
         try {
-            $response = $this->client->get('JSON/core/view/version/');
+            $response = $this->client->get('JSON/core/view/version/', [
+                'query' => [
+                    'apikey' => $this->apiKey,
+                ]
+            ]);
             $data = json_decode($response->getBody(), true);
             return [
                 'success' => true,
@@ -63,6 +67,8 @@ class ZapService
             }
             
             $this->waitForSpiderToComplete($scanId);
+
+	    sleep(3);
             
             return ['success' => true, 'scanId' => $scanId];
         } catch (\Exception $e) {

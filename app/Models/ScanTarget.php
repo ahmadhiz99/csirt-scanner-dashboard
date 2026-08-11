@@ -48,6 +48,7 @@ class ScanTarget extends Model
         return $this->hasMany(NotificationLog::class, 'target_id');
     }
 
+
     public function getStatusAttribute(): string
     {
         $lastCheck = $this->latestUptimeCheck;
@@ -55,6 +56,19 @@ class ScanTarget extends Model
         return $lastCheck->is_error ? 'down' : 'online';
     }
 
+
+public function getStatusColorAttribute(): string
+{
+    $highCount = $this->high_count ?? $this->openAlerts()->where('risk_level', 'High')->count();
+    $mediumCount = $this->medium_count ?? $this->openAlerts()->where('risk_level', 'Medium')->count();
+
+    if ($highCount > 0 || $this->status === 'down') return 'red';
+    if ($mediumCount > 0 || $this->status === 'unknown') return 'yellow';
+    if ($this->status === 'online') return 'green';
+    return 'gray';
+}
+
+/*
     public function getStatusColorAttribute(): string
     {
         $highCount = $this->openAlerts()->where('risk_level', 'High')->count();
@@ -65,4 +79,5 @@ class ScanTarget extends Model
         if ($this->status === 'online') return 'green';
         return 'gray';
     }
+*/
 }

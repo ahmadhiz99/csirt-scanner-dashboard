@@ -80,7 +80,16 @@ class ScanDetail extends Component
     public function render()
     {
         $alerts = $this->scanRun->alerts()
-            ->orderByRaw("FIELD(risk_level, 'High', 'Medium', 'Low', 'Informational')")
+           // ->orderByRaw("FIELD(risk_level, 'High', 'Medium', 'Low', 'Informational')")
+	    ->orderByRaw("
+		    CASE risk_level
+		        WHEN 'High' THEN 1
+		        WHEN 'Medium' THEN 2
+		        WHEN 'Low' THEN 3
+		        WHEN 'Informational' THEN 4
+		        ELSE 5
+		    END
+		")
             ->paginate(20);
 
         return view('livewire.scan-detail', [

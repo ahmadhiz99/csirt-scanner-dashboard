@@ -26,7 +26,7 @@ return Application::configure(basePath: dirname(__DIR__))
             if ($now === $scheduleTime) {
                 \Artisan::call('auto-scan:run');
             }
-        })->everyMinute();
+        })->everyMinute()->name('dynamic-auto-scan')->withoutOverlapping();
     })
     ->withMiddleware(function (Middleware $middleware): void {
         //

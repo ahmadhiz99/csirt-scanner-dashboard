@@ -25,10 +25,16 @@ class Overview extends Component
 
     public function mount()
     {
-        $this->loadStats();
-        $this->loadDomains();
-        $this->loadRecentActivity();
-        $this->loadCharts();
+	// dump('mount ok');
+	$this->loadStats();
+	// dump('loadstats OK');
+	$this->loadDomains();
+	// dump('load Domains Ok');
+	$this->loadRecentActivity();
+	// dump('load recent act OK');
+	$this->loadCharts();
+	// dump('load charts OK');
+	// die();
     }
 
     public function loadStats()
@@ -54,6 +60,7 @@ class Overview extends Component
             })->count();
     }
 
+/*
     public function loadDomains()
     {
         $this->domains = ScanTarget::where('is_active', true)
@@ -71,6 +78,29 @@ class Overview extends Component
                 ];
             })->toArray();
     }
+*/
+
+public function loadDomains()
+{
+    $this->domains = ScanTarget::where('is_active', true)
+        ->with(['latestUptimeCheck'])
+        ->withCount([
+            'openAlerts as high_count' => fn ($q) => $q->where('risk_level', 'High'),
+            'openAlerts as medium_count' => fn ($q) => $q->where('risk_level', 'Medium'),
+        ])
+        ->get()
+        ->map(function ($target) {
+            return [
+                'id' => $target->id,
+                'name' => $target->name,
+                'url' => $target->url,
+                'status' => $target->status,
+                'status_color' => $target->status_color,
+                'high_count' => $target->high_count,
+                'medium_count' => $target->medium_count,
+            ];
+        })->toArray();
+}
 
     public function loadRecentActivity()
     {
